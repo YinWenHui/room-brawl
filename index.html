@@ -98,8 +98,11 @@ input{width:100%;min-height:54px;border:2px solid #57474a;border-radius:12px;bac
       <input id="code" maxlength="4" placeholder="Code" aria-label="Fight code" autocomplete="off" autocapitalize="characters">
       <button class="btn b" id="bJoin">Join friend</button>
     </div>
-    <button class="btn" id="bSolo">Train alone vs robot</button>
-    <p>Strikes are virtual. Stand about 2 metres apart and never hit each other. Getting too close cancels your strikes.</p>
+    <div class="row">
+      <button class="btn" id="bPerson">Solo vs person</button>
+      <button class="btn" id="bSolo">Solo vs robot</button>
+    </div>
+    <p>Strikes are virtual. Stand about 2 metres apart and never hit anyone for real. Solo vs person needs one phone: point it at someone who agreed to play.</p>
   </div>
 </main>
 
@@ -273,9 +276,10 @@ async function startCam(){
   cam.srcObject=stream;cam.hidden=false;await cam.play().catch(()=>{});
 }
 function stopCam(){stream?.getTracks().forEach(t=>t.stop());stream=null;cam.srcObject=null;cam.hidden=true;pose=null}
-async function startTracking(){
-  if(track==='on'||track==='loading')return;
-  track='loading';
+let trackJob=null;
+function startTracking(){return track==='on'||track==='loading'?trackJob:trackJob=loadTracking()}
+async function loadTracking(){
+  track='loading';detErr=0;
   try{
     const V=await import(CDN+'@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
     const files=await V.FilesetResolver.forVisionTasks(CDN+'@mediapipe/tasks-vision@0.10.14/wasm');
@@ -301,15 +305,16 @@ function detect(t){
 }
 const seen=()=>pose&&now()-poseT<400;
 function aimDuel(){
+  if(track!=='on'&&G.mode==='person')return{txt:'Body tracking stopped, quit and retry',miss:'MISS'};
   if(track!=='on')return{zone:'body',txt:'Tracking off: every strike lands'};
-  if(!seen())return{txt:'Point at your friend',miss:'MISS'};
+  if(!seen())return{txt:G.mode==='person'?'Point at a person':'Point at your friend',miss:'MISS'};
   if(pose.rel>TOO_CLOSE)return{txt:'Too close, step back',miss:'TOO CLOSE',close:true};
   if(pose.rel<TOO_FAR)return{txt:'Too far away',miss:'TOO FAR'};
   const{p,sh,hip,sw,foot}=pose,x=W/2,y=H/2;
   if(Math.hypot(x-p[0].x,y-p[0].y)<sw*.52)return{zone:'head',txt:'Head'};
   if(y>=sh.y-sw*.15&&y<hip.y&&Math.abs(x-lerp(sh.x,hip.x,.5))<sw*.8)return{zone:'body',txt:'Body'};
   if(y>=hip.y&&y<foot+sw*.2&&Math.abs(x-(p[25].x+p[26].x)/2)<sw*.8)return{zone:'legs',txt:'Legs'};
-  return{txt:'Aim at your friend',miss:'MISS'};
+  return{txt:G.mode==='person'?'Aim at the person':'Aim at your friend',miss:'MISS'};
 }
 const B={yaw:0,home:0,goal:0,next:0,move:0,dist:2.3,down:0,flinch:0};
 function aimBot(){
@@ -320,6 +325,7 @@ function aimBot(){
   let a=B.yaw-heading();a=Math.atan2(Math.sin(a),Math.cos(a));
   return{txt:a>.5?'Robot is to your right':a<-.5?'Robot is to your left':'Aim at the robot',miss:'MISS'};
 }
+const AI=()=>G.mode==='solo'||G.mode==='person', AR=()=>G.mode==='duel'||G.mode==='person'; // AI: game controls the rival, AR: rival is a real person on camera
 const aim=()=>G.mode==='solo'?aimBot():aimDuel();
 
 /* ---------- fighting ---------- */
@@ -337,7 +343,7 @@ function strike(kind){
     const r=aim();
     if(!r.zone){pop(r.miss,'#cfc2b4');me.combo=0;return}
     const combo=now()-me.comboT<1700?me.combo+1:1;
-    if(G.mode==='solo')hitBot(kind,r.zone,combo);else send({t:'hit',k:kind,z:r.zone,c:combo});
+    if(AI())hitBot(kind,r.zone,combo);else send({t:'hit',k:kind,z:r.zone,c:combo});
   },a.wind);
 }
 const damage=(k,z,c,guard)=>Math.round(ATK[k].dmg[z]*(c>=3?1.25:1)*(guard?ATK[k].guard:1));
@@ -359,24 +365,26 @@ function setGuard(on){
   if(me.guard===on)return;me.guard=on;$('bBlock').classList.toggle('down',on);send({t:'guard',on});
 }
 
-/* ---------- robot ---------- */
+/* ---------- AI rival: robot, or a real person on camera ---------- */
+const bestKey=()=>G.mode==='person'?'rb-best-person':'rb-best';
 function hitBot(kind,zone,combo){
   if(B.down)return;
   const g=!foe.anim&&Math.random()<Math.min(.5,.08+G.level*.05);foe.guard=g;setTimeout(()=>foe.guard=false,350);
   const d=damage(kind,zone,combo,g);foe.hp=Math.max(0,foe.hp-d*100/foe.max);landed(kind,zone,d,g,combo);
   if(!g)B.flinch=now();
-  if(foe.hp<=0){B.down=now();G.phase='between';G.token++;sfx.bell(3);setGuardOff();say('KO');const best=Math.max(+store.get('rb-best')||0,G.level);store.set('rb-best',best);
+  if(foe.hp<=0){B.down=now();G.phase='between';G.token++;sfx.bell(3);setGuardOff();say('KO');store.set(bestKey(),Math.max(+store.get(bestKey())||0,G.level));
     const tk=G.token;setTimeout(()=>{if(tk===G.token){G.level++;startBot()}},2400)}
 }
 function setGuardOff(){me.guard=false;$('bBlock').classList.remove('down')}
 function startBot(){
   const hp=G.level>1?Math.min(100,me.hp+35):100;
-  resetFighters();me.hp=hp;foe.max=70+G.level*22;foe.name='Robot '+G.level;
+  resetFighters();me.hp=hp;foe.max=70+G.level*22;foe.name=(G.mode==='person'?'Rival ':'Robot ')+G.level;
   applyLook();B.home=B.yaw=B.goal=heading();B.down=0;B.next=now()+5200;B.move=now()+4500;
-  countdown('Robot '+G.level);
+  countdown(foe.name);
 }
 function botStep(t,dt){
   if(G.phase==='fight'){
+    if(G.mode==='person'&&(!seen()||pose.rel>TOO_CLOSE))B.next=Math.max(B.next,t+900); // no attacks while nobody is in view
     if(t>B.move){B.goal=B.home+(Math.random()*2-1)*Math.min(.9,.35+G.level*.08);B.move=t+900+Math.random()*1800}
     if(!foe.anim)B.yaw+=clamp(B.goal-B.yaw,-1,1)*Math.min(1,dt*(1.6+G.level*.25));
     if(t>B.next){
@@ -387,7 +395,7 @@ function botStep(t,dt){
   }
 }
 function soloOver(){G.phase='over';G.token++;setGuardOff();sfx.bell(3);say('KO');const tk=G.token;
-  setTimeout(()=>{if(tk!==G.token)return;show('over');$('ovT').textContent='Down';$('ovP').textContent=`You reached robot ${G.level}. Robots beaten, best run: ${+store.get('rb-best')||0}.`;$('bAgain').textContent='Fight again'},1800)}
+  setTimeout(()=>{if(tk!==G.token)return;show('over');$('ovT').textContent='Down';$('ovP').textContent=`You reached level ${G.level}. Best run: ${+store.get(bestKey())||0} knocked out.`;$('bAgain').textContent='Fight again'},1800)}
 
 /* ---------- rounds (host decides results) ---------- */
 function say(a,b=''){const n=$('banner');n.textContent=a;if(b){const s=document.createElement('small');s.textContent=b;n.append(s)}}
@@ -485,24 +493,29 @@ async function enter(mode,role){
   audio();$('err').textContent='';
   me.name=$('name').value.trim().slice(0,12)||'Fighter';store.set('rb-name',$('name').value.trim());
   const motion=mode==='solo'?askMotion():null;
-  const btns=[$('bHost'),$('bJoin'),$('bSolo')];btns.forEach(b=>b.disabled=true);
+  const btns=[$('bHost'),$('bJoin'),$('bSolo'),$('bPerson')];btns.forEach(b=>b.disabled=true);
   try{
     await boot;if(!THREE)throw Error('Could not load the 3D engine. Check your internet and reload.');
     await motion;G.role=role;
     if(mode==='solo'){await startCam().catch(()=>{});G.mode='solo';G.level=1;me.pw=0;look.yaw=0;look.pitch=-.06;colours();startBot()}
+    else if(mode==='person'){
+      await startCam();$('bPerson').textContent='Loading…';await startTracking();
+      if(track!=='on')throw Error('Body tracking could not load, so the game cannot find a person. Check your internet and try again.');
+      G.mode='person';G.level=1;me.pw=0;pose=null;colours();startBot()}
     else{await startCam();await loadPeer();G.mode='duel';G.phase='lobby';myReady=foeReady=false;colours();startTracking();show('lobby');lobbyUI();openPeer()}
     keepAwake();
   }catch(e){stopCam();G.mode=null;G.phase='menu';$('err').textContent=e.message}
-  btns.forEach(b=>b.disabled=false);
+  btns.forEach(b=>b.disabled=false);$('bPerson').textContent='Solo vs person';
 }
 function quit(msg=''){G.token++;netStop();stopCam();G.mode=null;G.phase='menu';resetFighters();me.anim=null;setGuardOff();foe.name='Rival';show('menu');$('err').textContent=msg;try{wake?.release()}catch{}}
 
 $('bHost').onclick=()=>enter('duel','host');
 $('bJoin').onclick=()=>{code=$('code').value.trim().toUpperCase();if(!/^[A-Z]{4}$/.test(code)){$('err').textContent="Enter the 4-letter code from your friend's phone.";$('code').focus();return}enter('duel','guest')};
 $('bSolo').onclick=()=>enter('solo','host');
+$('bPerson').onclick=()=>enter('person','host');
 $('bLeave').onclick=$('quit').onclick=$('bMenu').onclick=()=>quit();
 $('bReady').onclick=ready;
-$('bAgain').onclick=()=>{if(G.mode==='solo'){G.level=1;me.pw=0;startBot()}else{$('ovP').textContent='Waiting for '+foe.name+'…';ready()}};
+$('bAgain').onclick=()=>{if(AI()){G.level=1;me.pw=0;startBot()}else{$('ovP').textContent='Waiting for '+foe.name+'…';ready()}};
 $('bShare').onclick=async()=>{const url=location.href.split('#')[0]+'#'+code;
   try{if(navigator.share)await navigator.share({title:'Room Brawl',text:'Fight me. Code '+code,url});else{await navigator.clipboard.writeText(url);$('bShare').textContent='Link copied'}}catch(e){if(e.name!=='AbortError')$('lobP').textContent='Tell your friend the code: '+code}};
 for(const[id,k]of[['bPunch','punch'],['bKick','kick'],['bPower','power']])$(id).addEventListener('pointerdown',e=>{e.preventDefault();strike(k)});
@@ -531,7 +544,7 @@ function drawMe(t){
 }
 function place(o,px,py,d){o.position.set((px/W*2-1)*TAN*camera.aspect*d,(1-py/H*2)*TAN*d,-d)}
 function drawFoe(t){ // gloves on the friend's real hands, flying out when they strike
-  const on=G.mode==='duel'&&!$('hud').hidden,s=on&&seen();fL.visible=fR.visible=!!s;fLeg.visible=false;if(!on)return;
+  const on=AR()&&!$('hud').hidden,s=on&&seen();fL.visible=fR.visible=!!s;fLeg.visible=false;if(!on)return;
   const d=s?clamp(.5/(pose.torso/H*2*TAN),.8,8):2.2;
   if(s)[[fL,15],[fR,16]].forEach(([g,i])=>{place(g,pose.p[i].x,pose.p[i].y,d);g.rotation.set(.9,Math.PI,0);g.scale.setScalar(1.05);g.userData.m.emissive.setHex(0)});
   const a=foe.anim;if(!a||t-a.t>a.total)return;
@@ -561,9 +574,12 @@ function drawHero(t){
 }
 function drawFX(t){
   ctx.clearRect(0,0,W,H);if($('hud').hidden)return;
-  if(G.mode==='duel'&&seen()){const{p,sw,foot}=pose,y0=p[0].y-sw*.9,w=clamp(sw*2.1,70,W*.7),x=(pose.sh.x+pose.hip.x)/2-w/2;
+  if(AR()&&seen()){const{p,sw,foot}=pose,y0=p[0].y-sw*.9,w=clamp(sw*2.1,70,W*.7),x=(pose.sh.x+pose.hip.x)/2-w/2;
     ctx.strokeStyle=foe.guard?'#9fb8ff':'#f3ead8';ctx.lineWidth=3;const c=18;ctx.beginPath();
-    for(const[a,b,sx,sy]of[[x,y0,1,1],[x+w,y0,-1,1],[x,foot,1,-1],[x+w,foot,-1,-1]]){ctx.moveTo(a+c*sx,b);ctx.lineTo(a,b);ctx.lineTo(a,b+c*sy)}ctx.stroke()}
+    for(const[a,b,sx,sy]of[[x,y0,1,1],[x+w,y0,-1,1],[x,foot,1,-1],[x+w,foot,-1,-1]]){ctx.moveTo(a+c*sx,b);ctx.lineTo(a,b);ctx.lineTo(a,b+c*sy)}ctx.stroke();
+    if(G.mode==='person'&&B.down){ctx.fillStyle='#ffc23c'; // knocked out: stars circle the head
+      for(let i=0;i<6;i++){const q=t/350+i*1.047,sx=p[0].x+Math.cos(q)*sw*.7,sy=p[0].y-sw*.55+Math.sin(q)*sw*.18,z=sw*.11;ctx.beginPath();
+        for(let j=0;j<10;j++){const u=j*.628-1.571,o=j%2?z*.45:z;ctx.lineTo(sx+Math.cos(u)*o,sy+Math.sin(u)*o)}ctx.fill()}}}
   const k=(t-impact)/260;if(k<1){ctx.save();ctx.translate(W/2,H/2);ctx.strokeStyle=`rgba(255,194,60,${1-k})`;ctx.lineWidth=7*(1-k);ctx.beginPath();
     for(let i=0;i<10;i++){const a=i*.628+.2,r=30+k*60;ctx.moveTo(Math.cos(a)*r,Math.sin(a)*r);ctx.lineTo(Math.cos(a)*(r+34),Math.sin(a)*(r+34))}ctx.stroke();ctx.restore()}
 }
@@ -583,12 +599,12 @@ function drawHUD(t){
 let prev=now();
 function frame(){
   requestAnimationFrame(frame);const t=now(),dt=Math.min(.1,(t-prev)/1000);prev=t;
-  if(G.mode==='duel')detect(t);
+  if(AR())detect(t);
   if(G.phase==='fight'){
     if(me.guard){me.st-=9*dt;if(me.st<=0){me.st=0;me.broke=t+1200;setGuard(false);pop('GUARD BROKEN','#ff8d7a')}}else me.st=Math.min(100,me.st+24*dt);
     if(G.mode==='duel'&&G.role==='host'&&t>G.tEnd)hostEnd(me.hp===foe.hp?-1:me.hp>foe.hp?0:1);
   }
-  if(R){applyLook();if(G.mode==='solo')botStep(t,dt);drawMe(t);drawFoe(t);drawBot(t);drawHero(t);
+  if(R){applyLook();if(AI())botStep(t,dt);drawMe(t);drawFoe(t);drawBot(t);drawHero(t);
     const q=clamp(1-(t-hurtT)/300,0,1);if(q&&G.mode)camera.rotateZ(Math.sin(t/18)*.05*q);
     R.render(scene,camera)}
   drawFX(t);drawHUD(t);
