@@ -328,6 +328,12 @@ function aimBot(){
 const AI=()=>G.mode==='solo'||G.mode==='person', AR=()=>G.mode==='duel'||G.mode==='person'; // AI: game controls the rival, AR: rival is a real person on camera
 const aim=()=>G.mode==='solo'?aimBot():aimDuel();
 
+function facePos(){ // rival's face on screen, or null
+  if(AR())return track==='on'&&seen()?{x:pose.p[0].x,y:pose.p[0].y}:null;
+  const v=new THREE.Vector3(0,1.66,.12).applyMatrix4(bot.matrixWorld).project(camera);
+  return v.z<1?{x:(v.x+1)/2*W,y:(1-v.y)/2*H}:null;
+}
+
 /* ---------- fighting ---------- */
 function pop(txt,color='#f3ead8'){const d=document.createElement('div');d.className='pop';d.textContent=txt;d.style.color=color;document.body.append(d);setTimeout(()=>d.remove(),850)}
 function strike(kind){
@@ -342,6 +348,9 @@ function strike(kind){
     if(tk!==G.token||G.phase!=='fight')return;
     const r=aim();
     if(!r.zone){pop(r.miss,'#cfc2b4');me.combo=0;return}
+    const face=facePos();
+    if(kind==='kick'&&r.zone==='body'&&face)r.zone='head'; // kicks go for the face unless you aim at the legs
+    hitAt=kind==='kick'&&r.zone==='head'&&face||{x:W/2,y:H/2};
     const combo=now()-me.comboT<1700?me.combo+1:1;
     if(AI())hitBot(kind,r.zone,combo);else send({t:'hit',k:kind,z:r.zone,c:combo});
   },a.wind);
@@ -350,9 +359,9 @@ const damage=(k,z,c,guard)=>Math.round(ATK[k].dmg[z]*(c>=3?1.25:1)*(guard?ATK[k]
 function landed(kind,zone,dmg,blocked,combo){ // my strike connected
   if(blocked){me.combo=0;sfx.block();pop('BLOCKED','#9fb8ff');me.pw=Math.min(100,me.pw+3)}
   else{me.combo=combo;me.comboT=now();me.pw=Math.min(100,me.pw+(kind==='power'?0:dmg*1.3));sfx.hit(kind!=='punch');buzz(kind==='punch'?25:60);
-    pop((zone==='head'?'HEAD ':'')+'-'+dmg+(combo>=3?'  x'+combo:''),'#ffc23c');impact=now()}
+    pop((zone==='head'?(kind==='kick'?'FACE KICK ':'HEAD '):'')+'-'+dmg+(combo>=3?'  x'+combo:''),'#ffc23c');impact=now()}
 }
-let impact=-1e9,hurtT=-1e9;
+let hitAt={x:0,y:0},impact=-1e9,hurtT=-1e9;
 function takeHit(kind,zone,combo){ // strike connected on me
   const g=me.guard,d=damage(kind,zone,combo,g);
   me.hp=Math.max(0,me.hp-d);
@@ -527,7 +536,8 @@ addEventListener('keydown',e=>{if(G.phase!=='fight'||e.repeat)return;if(KEYS[e.c
 addEventListener('keyup',e=>{if(e.code==='Space')setGuard(false)});
 
 /* ---------- frame ---------- */
-const reach=(t,a)=>{const e=t-a.t,w=a.wind??ATK[a.kind].wind,tot=a.total??ATK[a.kind].total;return e<w?Math.pow(e/w,1.6):Math.max(0,1-(e-w)/(tot-w))};
+const reach=(t,a)=>{const e=t-a.t,w=a.wind??ATK[a.kind].wind,tot=a.total??ATK[a.kind].total;const h=a.kind==='kick'?150:0; // the kick stays on target for a moment
+  return e<w?Math.pow(e/w,1.6):e<w+h?1:Math.max(0,1-(e-w-h)/(tot-w-h))};
 function drawMe(t){
   const vis=!$('hud').hidden;myL.visible=myR.visible=vis;myLeg.visible=false;if(!vis)return;
   const bob=Math.sin(t/420)*.008,hw=TAN*camera.aspect*.62,x=Math.min(.23,hw*.62),y=W>H?-.2:-.17,rest=W>H?.78:.56;
@@ -540,7 +550,10 @@ function drawMe(t){
       if(a.kind==='power')g.userData.m.emissive.setHex(0xff8a00);
     }
     g.position.set(px,py,pz);g.rotation.set(rx,ry,0);g.scale.setScalar(k)});
-  const a=me.anim;if(a?.kind==='kick'&&t-a.t<ATK.kick.total){const r=reach(t,a);myLeg.visible=true;myLeg.position.set(lerp(.7,.02,r),lerp(-.6,-.04,r),lerp(-.8,-1.45,r));myLeg.rotation.set(.25,lerp(.3,.85,r),lerp(-.2,.5,r),'YXZ');myLeg.scale.setScalar(1.1)}
+  const a=me.anim;if(a?.kind==='kick'&&t-a.t<ATK.kick.total){const r=reach(t,a),z=aim().zone,f=z&&z!=='legs'&&facePos(),d=1.45;
+    if(f)a.to=f;else if(t-a.t<ATK.kick.wind)a.to=null; // follow the face, hold it after impact
+    const q=a.to||{x:W/2,y:H/2},tx=(q.x/W*2-1)*TAN*camera.aspect*d,ty=(1-q.y/H*2)*TAN*d;
+    myLeg.visible=true;myLeg.position.set(lerp(.7,tx+.04,r),lerp(-.6,ty-.09,r),lerp(-.8,-d,r));myLeg.rotation.set(.25,lerp(.3,.85,r),lerp(-.2,.5,r),'YXZ');myLeg.scale.setScalar(1.1)}
 }
 function place(o,px,py,d){o.position.set((px/W*2-1)*TAN*camera.aspect*d,(1-py/H*2)*TAN*d,-d)}
 function drawFoe(t){ // gloves on the friend's real hands, flying out when they strike
@@ -580,7 +593,7 @@ function drawFX(t){
     if(G.mode==='person'&&B.down){ctx.fillStyle='#ffc23c'; // knocked out: stars circle the head
       for(let i=0;i<6;i++){const q=t/350+i*1.047,sx=p[0].x+Math.cos(q)*sw*.7,sy=p[0].y-sw*.55+Math.sin(q)*sw*.18,z=sw*.11;ctx.beginPath();
         for(let j=0;j<10;j++){const u=j*.628-1.571,o=j%2?z*.45:z;ctx.lineTo(sx+Math.cos(u)*o,sy+Math.sin(u)*o)}ctx.fill()}}}
-  const k=(t-impact)/260;if(k<1){ctx.save();ctx.translate(W/2,H/2);ctx.strokeStyle=`rgba(255,194,60,${1-k})`;ctx.lineWidth=7*(1-k);ctx.beginPath();
+  const k=(t-impact)/260;if(k<1){ctx.save();ctx.translate(hitAt.x,hitAt.y);ctx.strokeStyle=`rgba(255,194,60,${1-k})`;ctx.lineWidth=7*(1-k);ctx.beginPath();
     for(let i=0;i<10;i++){const a=i*.628+.2,r=30+k*60;ctx.moveTo(Math.cos(a)*r,Math.sin(a)*r);ctx.lineTo(Math.cos(a)*(r+34),Math.sin(a)*(r+34))}ctx.stroke();ctx.restore()}
 }
 const put=(id,v)=>{const e=$(id);if(e.textContent!==v)e.textContent=v};
